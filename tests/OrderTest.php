@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Validation\ValidationException;
 use WMS\Events\POReceived;
@@ -107,6 +108,11 @@ it('adds money without the rounding of floats', function () {
     ]]);
 
     expect($order->total_amount)->toBe('19990008.35');
+
+    $cheap = sales()->create(['warehouse_id' => warehouse()->id, 'items' => [
+        ['product_id' => product('A')->id, 'quantity' => 1, 'unit_price' => '0.05'],
+    ]]);
+    expect($cheap->total_amount)->toBe('0.05');
 });
 
 it('refuses orders that cannot be fulfilled as written', function (Closure $change, string $field) {
@@ -132,6 +138,8 @@ it('refuses orders that cannot be fulfilled as written', function (Closure $chan
         return $d;
     }, 'warehouse_id'],
     'same product twice' => [fn ($d) => ['items' => [$d['items'][0], $d['items'][0]]] + $d, 'items.0.product_id'],
+    'more than a million' => [fn ($d) => array_replace_recursive($d, ['items' => [['quantity' => 1000001]]]), 'items.0.quantity'],
+    'more than 200 lines' => [fn ($d) => ['items' => array_fill(0, 201, $d['items'][0])] + $d, 'items'],
     'negative quantity' => [fn ($d) => array_replace_recursive($d, ['items' => [['quantity' => -1]]]), 'items.0.quantity'],
     'fraction of a cent' => [fn ($d) => array_replace_recursive($d, ['items' => [['unit_price' => '0.005']]]), 'items.0.unit_price'],
 ]);
@@ -147,6 +155,30 @@ it('receives a purchase order in parts', function () {
     purchasing()->receive($po, 'DN-2', lines(['CUP-1' => 4, 'TEA-100' => 4]));
     expect([$po->status, shelf(), shelf('CUP-1')])->toBe(['received', '10/0', '4/0']);
     Event::assertDispatchedTimes(POReceived::class, 1);
+});
+
+it('announces no shipment and no arrival that was rolled back', function () {
+    $heard = [];
+    Event::listen([SOShipped::class, POReceived::class], function (object $event) use (&$heard) {
+        $heard[] = class_basename($event);
+    });
+    $po = purchase(['TEA-100' => 5]);
+    stock(product(), 5);
+    $order = order(['TEA-100' => 5]);
+    sales()->confirm($order);
+
+    $both = function () use ($po, $order) {
+        purchasing()->receive($po, 'DN-1', lines(['TEA-100' => 5]));
+        sales()->ship($order);
+    };
+
+    expect(fn () => DB::transaction(function () use ($both) {
+        $both();
+        throw new RuntimeException('the printer is on fire');
+    }))->toThrow(RuntimeException::class)->and($heard)->toBe([])->and(shelf())->toBe('5/5');
+
+    $both();
+    expect($heard)->toBe(['POReceived', 'SOShipped']);
 });
 
 it('answers a repeated delivery note with the first receipt, also after the order is complete', function () {

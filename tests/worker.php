@@ -3,10 +3,11 @@
 /*
  * One of several people who act in the same moment. Started by race() in tests/Pest.php:
  *
- *     php worker.php <start time> <action> <arguments of the action>
+ *     php worker.php <file to wait for> <action> <arguments of the action>
  */
 
 use Orchestra\Testbench\Foundation\Application;
+use WMS\Exceptions\InsufficientStock;
 use WMS\Exceptions\WMSException;
 use WMS\Models\PurchaseOrder;
 use WMS\Models\SalesOrder;
@@ -20,7 +21,7 @@ error_reporting(E_ALL & ~E_DEPRECATED);
 
 require __DIR__.'/../vendor/autoload.php';
 
-[, $start, $action] = $argv;
+[, $go, $action] = $argv;
 $args = array_slice($argv, 3);
 
 $app = Application::create(options: ['extra' => ['providers' => [WMSServiceProvider::class]]]);
@@ -31,7 +32,11 @@ $sales = $app->make(SalesOrderService::class);
 $purchasing = $app->make(PurchaseOrderService::class);
 
 DB::connection()->getPdo();
-time_sleep_until((float) $start);
+
+echo "ready\n";
+while (! file_exists($go)) {
+    usleep(200);
+}
 
 try {
     match ($action) {
@@ -54,6 +59,8 @@ try {
         })(),
     };
     echo 'ok';
+} catch (InsufficientStock $e) {
+    echo "{$e->available} left";
 } catch (WMSException $e) {
     echo class_basename($e);
 } catch (Throwable $e) {

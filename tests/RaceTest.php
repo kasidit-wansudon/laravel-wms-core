@@ -15,7 +15,7 @@ it('sells the last five pieces five times, not once more', function () {
     stock(product(), 5);
     $orders = array_map(fn () => ['confirm', order(['TEA-100' => 1])->id], range(1, 12));
 
-    expect(race($orders))->toBe(['InsufficientStock' => 7, 'ok' => 5])
+    expect(race($orders))->toBe(['0 left' => 7, 'ok' => 5])
         ->and(shelf())->toBe('5/5');
 });
 

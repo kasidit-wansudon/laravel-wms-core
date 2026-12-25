@@ -82,12 +82,13 @@ app(InventoryService::class)->getAvailable($tea->id, $north->id);   // 7
 | Sales | `pending` → `confirmed` (reserved) → `shipped` → `delivered`; `cancelled` until shipped |
 | Purchasing | `draft` → `confirmed` → `partial` → `received`; `cancelled` until received, what has arrived stays |
 
-A step that does not fit throws `InvalidTransition`. Input that makes no sense throws Laravel's `ValidationException`, from the services as well as over HTTP.
+A step that does not fit throws `InvalidTransition`. An order or a delivery that makes no sense throws Laravel's `ValidationException`, from the services as well as over HTTP.
 
 ## Services
 
 ```php
-// InventoryService. $reference names the owner of a reservation, '' for nobody.
+// InventoryService. $reference names the owner of a reservation, up to 100 characters, '' for nobody.
+// Zero or a negative quantity is an InvalidArgumentException.
 reserve(int $productId, int $warehouseId, int $qty, string $reference = ''): void
 release(int $productId, int $warehouseId, int $qty, string $reference = ''): void
 issue(int $productId, int $warehouseId, int $qty, string $reference = ''): void     // out of a reservation
@@ -138,7 +139,7 @@ php artisan vendor:publish --tag=wms-config
 - Goods that are reserved cannot be written off or moved. Cancel an order first.
 - Warehouses are created in code, there is no endpoint for them. Supplier and customer ids are stored and not checked, those tables are yours.
 - Low stock is reported per warehouse where the product has been at least once.
-- The models refuse to edit the ledger, plain SQL does not. `wms:verify` finds a changed quantity, it does not know who did it.
+- A ledger row cannot be saved or deleted through its model. An update query or plain SQL gets past that: `wms:verify` finds a changed quantity, it does not know who did it.
 - Many processes on SQLite need `busy_timeout`, `journal_mode => WAL` and `transaction_mode => IMMEDIATE` in the connection, as in the example. `transaction_mode` works from Laravel 12 with PHP 8.4 on. Below that a request can fail with `database is locked`, and the race tests are skipped on SQLite.
 
 ## Tests
@@ -148,7 +149,7 @@ composer install
 composer test
 ```
 
-The race tests start up to twelve processes per test and take about 20 seconds. Without settings the suite runs on a SQLite file; with `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` in the environment on your server. **It empties that database.** It passes on SQLite, MySQL 9.6 and PostgreSQL 14, with Laravel 11, 12 and 13 and PHP 8.4 and 8.5; PHP 8.2 and 8.3 were not tried.
+The race tests start up to twelve processes per test; on SQLite the whole suite takes about 20 seconds. Without settings it runs on a SQLite file; with `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` in the environment on your server. **It empties that database.** It passes on SQLite, MySQL 9.6 and PostgreSQL 14, with Laravel 11, 12 and 13 and PHP 8.4 and 8.5; PHP 8.2 and 8.3 were not tried.
 
 ## License
 

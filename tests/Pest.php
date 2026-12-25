@@ -80,23 +80,28 @@ function shelf(string $sku = 'TEA-100', string $warehouse = 'NORTH'): string
 }
 
 /**
- * Starts one PHP process per call, all acting in the same moment, and counts what they answered.
+ * Starts one PHP process per call, lets them all go when the last one is ready, and counts what
+ * they answered. No clock is involved, so a slow machine makes it slow and not wrong.
  *
  * @param  list<list<int|string>>  $calls  the arguments of tests/worker.php
  * @return array<string, int>
  */
 function race(array $calls): array
 {
-    $start = microtime(true) + 1.5 + count($calls) / 10;
+    $go = tempnam(sys_get_temp_dir(), 'wms-go-');
+    unlink($go);
     $workers = array_map(fn (array $call) => new Process(
-        [PHP_BINARY, __DIR__.'/worker.php', (string) $start, ...array_map(strval(...), $call)],
+        [PHP_BINARY, __DIR__.'/worker.php', $go, ...array_map(strval(...), $call)],
         env: ['WMS_TEST_FILE' => getenv('WMS_TEST_FILE')],
     ), $calls);
 
     array_walk($workers, fn (Process $worker) => $worker->setTimeout(90)->start());
+    array_walk($workers, fn (Process $worker) => $worker->waitUntil(fn ($type, string $output) => str_contains($output, 'ready')));
+    touch($go);
     array_walk($workers, fn (Process $worker) => $worker->wait());
+    unlink($go);
 
-    $answers = array_count_values(array_map(fn (Process $worker) => trim($worker->getOutput().$worker->getErrorOutput()), $workers));
+    $answers = array_count_values(array_map(fn (Process $worker) => trim(substr($worker->getOutput(), strlen('ready')).$worker->getErrorOutput()), $workers));
     ksort($answers);
 
     return $answers;

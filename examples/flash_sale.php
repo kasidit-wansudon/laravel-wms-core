@@ -38,7 +38,7 @@ $sales = app(SalesOrderService::class);
 
 if ($isCustomer) {
     $order = SalesOrder::findOrFail($orderId);
-    time_sleep_until((float) $start);
+    usleep((int) max(0, ((float) $start - microtime(true)) * 1e6));
 
     try {
         $sales->confirm($order);
