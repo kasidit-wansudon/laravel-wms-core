@@ -149,7 +149,24 @@ composer install
 composer test
 ```
 
-The race tests start up to twelve processes per test; on SQLite the whole suite takes about 20 seconds. Without settings it runs on a SQLite file; with `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` in the environment on your server. **It empties that database.** It passes on SQLite, MySQL 9.6 and PostgreSQL 14, with Laravel 11, 12 and 13 and PHP 8.4 and 8.5; PHP 8.2 and 8.3 were not tried.
+The race tests start up to twelve processes per test; on SQLite the whole suite takes about 20 seconds. Without settings it runs on a SQLite file; with `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` in the environment on your server. **It empties that database.**
+
+What was run:
+
+| PHP | Laravel | Database |
+|---|---|---|
+| 8.2 | 11.36.0, 12.78 | SQLite, MySQL 8.4 |
+| 8.3 | 11.36.0, 13.49 | SQLite, MySQL 8.4 |
+| 8.4, 8.5 | 11, 12 and 13 | SQLite, some also PostgreSQL 14 and MySQL 9.6 |
+
+To repeat a run with the oldest Laravel:
+
+```bash
+composer update --with laravel/framework:11.36.0 --with symfony/console:~7.3.0
+composer test
+```
+
+The second limit is for Laravel itself: releases this old cannot run their commands with Symfony Console 7.4.
 
 ## License
 
