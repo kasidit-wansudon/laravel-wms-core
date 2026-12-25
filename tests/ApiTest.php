@@ -1,7 +1,9 @@
 <?php
 
 use Illuminate\Foundation\Auth\User;
+use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use WMS\Models\SalesOrder;
 use WMS\Models\StockMovement;
 
@@ -22,7 +24,7 @@ it('guards every route with one of the two abilities', function () {
 
     expect($routes)->toHaveCount(21);
     $routes->each(fn ($route) => expect($route->gatherMiddleware())
-        ->toContain('auth', in_array('GET', $route->methods()) ? 'can:wms.view' : 'can:wms.operate'));
+        ->toContain('auth', SubstituteBindings::class, in_array('GET', $route->methods()) ? 'can:wms.view' : 'can:wms.operate'));
 });
 
 it('is closed as long as the application has not defined the abilities', function () {
@@ -87,12 +89,26 @@ it('answers bad input with 422 and unknown records with 404', function (string $
     'adjust without note' => ['POST', 'inventory/adjust', ['product_id' => 1, 'warehouse_id' => 1, 'quantity' => 1], 422],
     'adjust in unknown warehouse' => ['POST', 'inventory/adjust', ['product_id' => 1, 'warehouse_id' => 99, 'quantity' => 1, 'note' => 'x'], 422],
     'transfer to itself' => ['POST', 'inventory/transfer', ['product_id' => 1, 'from_warehouse_id' => 1, 'to_warehouse_id' => 1, 'quantity' => 1], 422],
+    'transfer to itself, once as text' => ['POST', 'inventory/transfer', ['product_id' => 1, 'from_warehouse_id' => 1, 'to_warehouse_id' => '1', 'quantity' => 1], 422],
     'filter with an array' => ['GET', 'inventory?product_id[]=1', [], 422],
     'unknown product' => ['GET', 'products/999', [], 404],
     'number too large for the database' => ['GET', 'products/99999999999999999999', [], 404],
     'unknown order' => ['POST', 'sales-orders/999/confirm', [], 404],
     'lines as text' => ['POST', 'sales-orders', ['warehouse_id' => 1, 'items' => 'TEA'], 422],
 ]);
+
+it('does not fill the error log with sold out products', function () {
+    Log::spy();
+    $this->loginWith(['wms.operate']);
+    stock(product(), 5);
+
+    $this->postJson('api/wms/inventory/adjust', ['product_id' => 1, 'warehouse_id' => 1, 'quantity' => -6, 'note' => 'x'])
+        ->assertConflict()->assertExactJson([
+            'message' => 'Product 1: 6 requested, 5 available in warehouse 1.',
+            'product_id' => 1, 'warehouse_id' => 1, 'requested' => 6, 'available' => 5,
+        ]);
+    Log::shouldNotHaveReceived('error');
+});
 
 it('ignores fields that are not up to the caller', function () {
     $this->loginWith(['wms.view', 'wms.operate']);
@@ -107,6 +123,11 @@ it('ignores fields that are not up to the caller', function () {
         ->toBe(['status' => 'pending', 'total_amount' => '5.00', 'so_number' => 'SO-000001'])
         ->and(SalesOrder::first()->items->first()->qty_ordered)->toBe(1)
         ->and(StockMovement::count())->toBe(1);
+
+    $this->postJson('api/wms/purchase-orders', [
+        'warehouse_id' => warehouse()->id, 'status' => 'received', 'created_by' => 'somebody else',
+        'items' => [['product_id' => product()->id, 'quantity' => 1, 'unit_cost' => 5, 'qty_received' => 1]],
+    ])->assertCreated()->assertJsonPath('created_by', '7')->assertJsonPath('status', 'draft')->assertJsonPath('items.0.qty_received', 0);
 });
 
 it('keeps the sku when a product is saved unchanged and searches it', function () {

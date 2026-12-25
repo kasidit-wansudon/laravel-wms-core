@@ -146,7 +146,11 @@ final class InventoryService
                     ]);
 
                 if ($changed === 0) {
-                    throw new InsufficientStock($productId, $warehouseId, max(-$onHand, $reserved), $this->getAvailable($productId, $warehouseId));
+                    // Under a lock, because a plain read of MySQL still shows the stock of the moment
+                    // when the transaction began: "1 requested, 5 available".
+                    $available = (int) $row->lockForUpdate()->value('qty_available');
+
+                    throw new InsufficientStock($productId, $warehouseId, max(-$onHand, $reserved), $available);
                 }
             }
 

@@ -6,6 +6,7 @@ use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\Rule;
 use WMS\Models\Inventory;
 use WMS\Models\StockMovement;
 use WMS\Services\InventoryService;
@@ -65,7 +66,7 @@ final class InventoryController
         $data = $request->validate([
             'product_id' => self::PRODUCT,
             'from_warehouse_id' => self::WAREHOUSE,
-            'to_warehouse_id' => [...self::WAREHOUSE, 'different:from_warehouse_id'],
+            'to_warehouse_id' => [...self::WAREHOUSE, Rule::notIn([$request->input('from_warehouse_id')])],
             'quantity' => ['required', 'integer', 'between:1,1000000'],
         ]);
 

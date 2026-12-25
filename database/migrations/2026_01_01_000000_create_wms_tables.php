@@ -2,12 +2,16 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
     public function up(): void
     {
+        // The usual collations of MySQL take "cart:aB" and "cart:Ab" for the same owner.
+        $exact = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true) ? 'utf8mb4_bin' : null;
+
         Schema::create('wms_products', function (Blueprint $table) {
             $table->id();
             $table->string('sku', 100)->unique();
@@ -29,7 +33,7 @@ return new class extends Migration
         });
 
         // The ledger. Rows are only ever added.
-        Schema::create('wms_stock_movements', function (Blueprint $table) {
+        Schema::create('wms_stock_movements', function (Blueprint $table) use ($exact) {
             $table->id();
             $table->foreignId('product_id')->constrained('wms_products');
             $table->foreignId('warehouse_id')->constrained('wms_warehouses');
@@ -38,7 +42,7 @@ return new class extends Migration
             $table->bigInteger('reserved_change');
             $table->bigInteger('on_hand_after');
             $table->bigInteger('reserved_after');
-            $table->string('reference', 100)->default('')->index();
+            $table->string('reference', 100)->collation($exact)->default('')->index();
             $table->string('note', 500)->nullable();
             $table->string('created_by', 64)->nullable();
             $table->timestamp('created_at');
@@ -57,10 +61,10 @@ return new class extends Migration
         });
 
         // Who holds the reserved part. An empty reference is a reservation without an owner.
-        Schema::create('wms_reservations', function (Blueprint $table) {
+        Schema::create('wms_reservations', function (Blueprint $table) use ($exact) {
             $table->foreignId('product_id')->constrained('wms_products');
             $table->foreignId('warehouse_id')->constrained('wms_warehouses');
-            $table->string('reference', 100)->default('');
+            $table->string('reference', 100)->collation($exact)->default('');
             $table->bigInteger('quantity');
             $table->primary(['product_id', 'warehouse_id', 'reference']);
         });

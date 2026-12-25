@@ -46,6 +46,14 @@ it('does not let one reservation be released or issued under the name of another
         ->and(shelf())->toBe('10/5');
 });
 
+it('keeps references apart that differ only in upper and lower case', function () {
+    stock(product(), 10);
+    inventory()->reserve(product()->id, warehouse()->id, 4, 'cart:aB3x');
+
+    expect(fn () => inventory()->release(product()->id, warehouse()->id, 4, 'cart:Ab3X'))->toThrow(NotReserved::class)
+        ->and(shelf())->toBe('10/4');
+});
+
 it('cannot write off goods that are promised to somebody', function () {
     stock(product(), 10);
     inventory()->reserve(product()->id, warehouse()->id, 4);
@@ -156,6 +164,23 @@ it('says nothing about stock that was rolled back', function () {
 
     inventory()->adjust(product()->id, warehouse()->id, -8, 'count');
     expect($heard)->toBe(['StockLow', 'StockAdjusted']);
+});
+
+it('tries again when the database ends a deadlock, five times and not for ever', function () {
+    stock(product(), 10);
+    $deadlocks = 4;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$deadlocks) {
+        if (str_contains($sql, 'wms_reservations') && $deadlocks-- > 0) {
+            throw new PDOException('Deadlock found when trying to get lock; try restarting transaction');
+        }
+    });
+
+    inventory()->reserve(product()->id, warehouse()->id, 4);
+    expect(shelf())->toBe('10/4')->and(StockMovement::count())->toBe(2);
+
+    $deadlocks = 5;
+    expect(fn () => inventory()->reserve(product()->id, warehouse()->id, 4))->toThrow(PDOException::class)
+        ->and(shelf())->toBe('10/4');
 });
 
 it('does not allow the ledger or the totals to be edited through the models', function () {
