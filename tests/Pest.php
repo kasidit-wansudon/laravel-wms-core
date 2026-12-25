@@ -8,7 +8,7 @@ use WMS\Services\PurchaseOrderService;
 use WMS\Services\SalesOrderService;
 use WMS\Tests\TestCase;
 
-pest()->extend(TestCase::class)->in(__DIR__);
+uses(TestCase::class)->in(__DIR__);
 
 register_shutdown_function(function () {
     foreach (glob(sys_get_temp_dir().'/wms-test-'.getmypid().'.sqlite*') ?: [] as $file) {
