@@ -1,245 +1,155 @@
 # laravel-wms-core
 
-Warehouse Management System core Laravel package. Handles Products, Purchase Orders, Sales Orders, Inventory, and Stock Movements.
+Stock for Laravel applications: products, warehouses, purchase orders that arrive in parts, sales orders that reserve what they sell, and one ledger row for every piece that moves.
 
-[![Laravel](https://img.shields.io/badge/Laravel-11-red)](https://laravel.com)
-[![PHP](https://img.shields.io/badge/PHP-8.3-blue)](https://php.net)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+The hard part of a warehouse is not the tables. It is twenty people selling the last eight lamps in the same second, a scanner that sends a delivery twice, and two transfers that cross each other. That is what this package is built and tested for.
 
-## Features
+```
+php examples/flash_sale.php
 
-- Product catalog with variants and SKU management
-- Purchase Order (PO) flow: draft → confirmed → received
-- Sales Order (SO) flow: pending → picking → shipped → delivered
-- Real-time inventory tracking with reservation system
-- Stock movement history (every in/out recorded)
-- Low-stock alerts via events
-- Multi-warehouse support
+SO-000003  sold out  Product 1: 1 requested, 0 available in warehouse 1.
+SO-000004  confirmed
+...
+Ledger of LAMP-01
+  receive   +8 on hand  +0 reserved  ->  8 / 0   po:1
+  reserve   +0 on hand  +1 reserved  ->  8 / 1   so:14
+...
+  issue     -1 on hand  -1 reserved  ->  0 / 0   so:20
 
-## Installation
+Left: 0
+The ledger and the totals agree.
+```
+
+The example starts twenty PHP processes, one per customer, against one SQLite file.
+
+## Install
+
+PHP 8.2 or newer, Laravel 11.36, 12 or 13. The package is not on Packagist:
 
 ```bash
-composer require kasidit-wansudon/laravel-wms-core
-php artisan vendor:publish --provider="WMS\WMSServiceProvider"
+composer config repositories.wms vcs https://github.com/kasidit-wansudon/laravel-wms-core
+composer require kasidit-wansudon/laravel-wms-core:dev-main
 php artisan migrate
 ```
 
-## Quick Start
+It creates ten tables, all with the prefix `wms_`.
+
+## Quick start
 
 ```php
-use WMS\Services\InventoryService;
-use WMS\Services\SalesOrderService;
+use WMS\Exceptions\InsufficientStock;
+use WMS\Models\{Product, Warehouse};
+use WMS\Services\{InventoryService, PurchaseOrderService, SalesOrderService};
 
-// Reserve stock for an order
-$inventory = app(InventoryService::class);
-$inventory->reserve($productId, $warehouseId, $quantity);
+$north = Warehouse::create(['code' => 'NORTH', 'name' => 'North hall']);
+$tea = Product::create(['sku' => 'TEA-100', 'name' => 'Green tea', 'reorder_point' => 10]);
 
-// Create a Sales Order
-$soService = app(SalesOrderService::class);
-$order = $soService->create([
-    'customer_id' => 1,
-    'warehouse_id' => 1,
-    'items' => [
-        ['product_id' => 5, 'quantity' => 2, 'unit_price' => 299.00],
-    ],
-]);
+$purchasing = app(PurchaseOrderService::class);
+$po = $purchasing->create(['warehouse_id' => $north->id, 'items' => [
+    ['product_id' => $tea->id, 'quantity' => 40, 'unit_cost' => '1.20'],
+]]);
+$purchasing->confirm($po);
+$purchasing->receive($po, 'DN-1', [['product_id' => $tea->id, 'quantity' => 25]]);   // status: partial
+
+$sales = app(SalesOrderService::class);
+$order = $sales->create(['warehouse_id' => $north->id, 'customer_id' => 1, 'items' => [
+    ['product_id' => $tea->id, 'quantity' => 18, 'unit_price' => '2.99'],
+]]);
+
+try {
+    $sales->confirm($order);      // reserves every line or none
+    $sales->ship($order);         // the goods leave the stock
+} catch (InsufficientStock $e) {
+    // $e->productId, $e->requested, $e->available
+}
+
+app(InventoryService::class)->getAvailable($tea->id, $north->id);   // 7
 ```
 
-## Database Schema
+## How it stays correct
 
-```sql
-CREATE TABLE wms_products (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    sku             VARCHAR(100) NOT NULL UNIQUE,
-    name            VARCHAR(255) NOT NULL,
-    description     TEXT,
-    unit            VARCHAR(20)  NOT NULL DEFAULT 'pcs',
-    reorder_point   INT          NOT NULL DEFAULT 0,
-    is_active       TINYINT(1)   NOT NULL DEFAULT 1,
-    created_at      DATETIME,
-    updated_at      DATETIME
-) ENGINE=InnoDB;
+- **The rule is in the UPDATE.** Stock changes with `UPDATE … SET qty = qty - n WHERE qty_on_hand - n >= qty_reserved - m`. The database decides who gets the last piece. No value is read first and trusted later.
+- **Ledger and total in one transaction.** `wms_stock_movements` gets a row with the change and the totals after it, `wms_inventory` holds the running total. `php artisan wms:verify` adds up the whole ledger, compares, and ends with exit code 1 if they differ.
+- **Reservations have an owner.** An order can only release or ship what was reserved under its own reference, `so:14` for example.
+- **Order steps are read under a lock.** Two people who click *ship* produce one shipment and one `InvalidTransition`.
+- **The delivery note makes receiving repeatable.** The same note with the same lines returns the first receipt; with other lines it is refused.
+- **Locks are always taken in the same order**, product by product and warehouse by warehouse. If the database still finds a deadlock, the step is tried again, up to five times.
 
-CREATE TABLE wms_warehouses (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    code            VARCHAR(20)  NOT NULL UNIQUE,
-    name            VARCHAR(100) NOT NULL,
-    address         TEXT,
-    is_active       TINYINT(1)   NOT NULL DEFAULT 1
-) ENGINE=InnoDB;
+## Orders
 
-CREATE TABLE wms_inventory (
-    id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    product_id      INT UNSIGNED NOT NULL,
-    warehouse_id    INT UNSIGNED NOT NULL,
-    qty_on_hand     INT          NOT NULL DEFAULT 0,
-    qty_reserved    INT          NOT NULL DEFAULT 0,
-    qty_available   INT AS (qty_on_hand - qty_reserved) VIRTUAL,
-    updated_at      DATETIME,
-    UNIQUE KEY uq_product_warehouse (product_id, warehouse_id),
-    FOREIGN KEY (product_id)   REFERENCES wms_products(id),
-    FOREIGN KEY (warehouse_id) REFERENCES wms_warehouses(id)
-) ENGINE=InnoDB;
+| | |
+|---|---|
+| Sales | `pending` → `confirmed` (reserved) → `shipped` → `delivered`; `cancelled` until shipped |
+| Purchasing | `draft` → `confirmed` → `partial` → `received`; `cancelled` until received, what has arrived stays |
 
-CREATE TABLE wms_stock_movements (
-    id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    product_id      INT UNSIGNED  NOT NULL,
-    warehouse_id    INT UNSIGNED  NOT NULL,
-    movement_type   ENUM('receive','issue','adjust','transfer','reserve','release') NOT NULL,
-    quantity        INT           NOT NULL,
-    reference_type  VARCHAR(50),
-    reference_id    INT UNSIGNED,
-    note            VARCHAR(500),
-    created_by      INT UNSIGNED,
-    created_at      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_product_warehouse (product_id, warehouse_id),
-    INDEX idx_reference (reference_type, reference_id)
-) ENGINE=InnoDB;
+A step that does not fit throws `InvalidTransition`. Input that makes no sense throws Laravel's `ValidationException`, from the services as well as over HTTP.
 
-CREATE TABLE wms_purchase_orders (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    po_number       VARCHAR(50)  NOT NULL UNIQUE,
-    supplier_id     INT UNSIGNED,
-    warehouse_id    INT UNSIGNED NOT NULL,
-    status          ENUM('draft','confirmed','partial','received','cancelled') NOT NULL DEFAULT 'draft',
-    expected_date   DATE,
-    total_amount    DECIMAL(15,2),
-    note            TEXT,
-    created_by      INT UNSIGNED,
-    created_at      DATETIME,
-    updated_at      DATETIME,
-    FOREIGN KEY (warehouse_id) REFERENCES wms_warehouses(id)
-) ENGINE=InnoDB;
-
-CREATE TABLE wms_purchase_order_items (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    po_id           INT UNSIGNED NOT NULL,
-    product_id      INT UNSIGNED NOT NULL,
-    qty_ordered     INT          NOT NULL,
-    qty_received    INT          NOT NULL DEFAULT 0,
-    unit_cost       DECIMAL(15,2),
-    FOREIGN KEY (po_id)        REFERENCES wms_purchase_orders(id),
-    FOREIGN KEY (product_id)   REFERENCES wms_products(id)
-) ENGINE=InnoDB;
-
-CREATE TABLE wms_sales_orders (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    so_number       VARCHAR(50)  NOT NULL UNIQUE,
-    customer_id     INT UNSIGNED,
-    warehouse_id    INT UNSIGNED NOT NULL,
-    status          ENUM('pending','confirmed','picking','packed','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending',
-    shipping_address TEXT,
-    total_amount    DECIMAL(15,2),
-    shipped_at      DATETIME,
-    delivered_at    DATETIME,
-    created_at      DATETIME,
-    updated_at      DATETIME
-) ENGINE=InnoDB;
-
-CREATE TABLE wms_sales_order_items (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    so_id           INT UNSIGNED NOT NULL,
-    product_id      INT UNSIGNED NOT NULL,
-    qty_ordered     INT          NOT NULL,
-    qty_shipped     INT          NOT NULL DEFAULT 0,
-    unit_price      DECIMAL(15,2),
-    FOREIGN KEY (so_id)        REFERENCES wms_sales_orders(id),
-    FOREIGN KEY (product_id)   REFERENCES wms_products(id)
-) ENGINE=InnoDB;
-```
-
-## API Reference
-
-### Products
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/wms/products` | List products (paginated) |
-| POST | `/api/wms/products` | Create product |
-| GET | `/api/wms/products/{id}` | Get product detail |
-| PUT | `/api/wms/products/{id}` | Update product |
-| GET | `/api/wms/products/{id}/inventory` | Get stock across warehouses |
-
-### Inventory
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/wms/inventory` | List inventory |
-| POST | `/api/wms/inventory/adjust` | Stock adjustment |
-| POST | `/api/wms/inventory/transfer` | Transfer between warehouses |
-| GET | `/api/wms/inventory/movements` | Stock movement history |
-| GET | `/api/wms/inventory/low-stock` | Products below reorder point |
-
-### Purchase Orders
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/wms/purchase-orders` | List POs |
-| POST | `/api/wms/purchase-orders` | Create PO |
-| POST | `/api/wms/purchase-orders/{id}/confirm` | Confirm PO |
-| POST | `/api/wms/purchase-orders/{id}/receive` | Receive goods |
-| POST | `/api/wms/purchase-orders/{id}/cancel` | Cancel PO |
-
-### Sales Orders
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/wms/sales-orders` | List SOs |
-| POST | `/api/wms/sales-orders` | Create SO |
-| POST | `/api/wms/sales-orders/{id}/confirm` | Confirm & reserve stock |
-| POST | `/api/wms/sales-orders/{id}/ship` | Mark as shipped |
-| POST | `/api/wms/sales-orders/{id}/deliver` | Mark as delivered |
-| POST | `/api/wms/sales-orders/{id}/cancel` | Cancel & release stock |
-
-## Service Methods
+## Services
 
 ```php
-// InventoryService
-$service->reserve(int $productId, int $warehouseId, int $qty): void
-$service->release(int $productId, int $warehouseId, int $qty): void
-$service->adjust(int $productId, int $warehouseId, int $qty, string $note): void
-$service->transfer(int $productId, int $fromWarehouse, int $toWarehouse, int $qty): void
-$service->getAvailable(int $productId, int $warehouseId): int
-$service->getLowStock(): Collection
+// InventoryService. $reference names the owner of a reservation, '' for nobody.
+reserve(int $productId, int $warehouseId, int $qty, string $reference = ''): void
+release(int $productId, int $warehouseId, int $qty, string $reference = ''): void
+issue(int $productId, int $warehouseId, int $qty, string $reference = ''): void     // out of a reservation
+receive(int $productId, int $warehouseId, int $qty, string $reference = ''): void
+adjust(int $productId, int $warehouseId, int $qty, string $note): void              // up or down
+transfer(int $productId, int $fromWarehouse, int $toWarehouse, int $qty): void
+getAvailable(int $productId, int $warehouseId): int
+getLowStock(): Collection
 
-// SalesOrderService
-$service->create(array $data): SalesOrder
-$service->confirm(SalesOrder $so): void
-$service->ship(SalesOrder $so): void
-$service->deliver(SalesOrder $so): void
-$service->cancel(SalesOrder $so): void
+// SalesOrderService: create(array $data), then confirm, ship, deliver, cancel (SalesOrder $so): void
+// PurchaseOrderService: create(array $data), then confirm, cancel (PurchaseOrder $po): void and
+receive(PurchaseOrder $po, string $deliveryNote, array $lines): Receipt
 ```
 
-## Events
+Events, sent after the transaction has been committed: `StockLow` (once when the available quantity falls below the reorder point), `StockAdjusted`, `POReceived` (order complete), `SOShipped`.
 
-| Event | Fired When |
-|-------|-----------|
-| `StockLow` | qty_available < reorder_point |
-| `POReceived` | Purchase order fully received |
-| `SOShipped` | Sales order shipped |
-| `StockAdjusted` | Manual adjustment made |
+## HTTP API
 
-## Project Structure
+Below `/api/wms`. Reading needs the Gate ability `wms.view`, every change needs `wms.operate`. **Both are denied until you define them:**
 
-```
-laravel-wms-core/
-├── src/
-│   ├── Models/
-│   ├── Services/
-│   ├── Http/Controllers/
-│   ├── Events/
-│   ├── Repositories/
-│   └── Providers/WMSServiceProvider.php
-├── database/migrations/
-├── routes/api.php
-└── tests/
+```php
+// AppServiceProvider::boot()
+Gate::define('wms.view', fn (User $user) => $user->is_staff);
+Gate::define('wms.operate', fn (User $user) => $user->works_in_warehouse);
 ```
 
-## Related Projects
+Then publish the config and set your guard, for example `'middleware' => ['api', 'auth:sanctum']`. The default `auth` uses the session guard, and the `api` group has no session, so it answers 401 until you do.
 
-- [laravel-audit-trail](https://github.com/kasidit-wansudon/laravel-audit-trail)
-- [laravel-report-builder](https://github.com/kasidit-wansudon/laravel-report-builder)
+```bash
+php artisan vendor:publish --tag=wms-config
+```
+
+| | |
+|---|---|
+| `GET POST` | `products`, `GET PUT products/{id}`, `GET products/{id}/inventory` |
+| `GET` | `inventory`, `inventory/movements`, `inventory/low-stock` |
+| `POST` | `inventory/adjust` (`product_id`, `warehouse_id`, `quantity`, `note`) |
+| `POST` | `inventory/transfer` (`product_id`, `from_warehouse_id`, `to_warehouse_id`, `quantity`) |
+| `GET POST` | `purchase-orders`, `POST purchase-orders/{id}/confirm`, `/receive` (`delivery_note`, `lines`), `/cancel` |
+| `GET POST` | `sales-orders`, `POST sales-orders/{id}/confirm`, `/ship`, `/deliver`, `/cancel` |
+
+409 means that the stock or the status does not allow it, 422 that the input is wrong.
+
+## Limits
+
+- One product is one SKU. Variants, lots, serial numbers, bins and expiry dates are not modelled.
+- A sales order leaves one warehouse in one shipment. There are no picking or packing steps.
+- Goods that are reserved cannot be written off or moved. Cancel an order first.
+- Warehouses are created in code, there is no endpoint for them. Supplier and customer ids are stored and not checked, those tables are yours.
+- Low stock is reported per warehouse where the product has been at least once.
+- The models refuse to edit the ledger, plain SQL does not. `wms:verify` finds a changed quantity, it does not know who did it.
+- Many processes on SQLite need `busy_timeout`, `journal_mode => WAL` and `transaction_mode => IMMEDIATE` in the connection, as in the example. `transaction_mode` works from Laravel 12 with PHP 8.4 on. Below that a request can fail with `database is locked`, and the race tests are skipped on SQLite.
+
+## Tests
+
+```bash
+composer install
+composer test
+```
+
+The race tests start up to twelve processes per test and take about 20 seconds. Without settings the suite runs on a SQLite file; with `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` in the environment on your server. **It empties that database.** It passes on SQLite, MySQL 9.6 and PostgreSQL 14, with Laravel 11, 12 and 13 and PHP 8.4 and 8.5; PHP 8.2 and 8.3 were not tried.
 
 ## License
 
-MIT
+[MIT](LICENSE)
